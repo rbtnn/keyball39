@@ -1,0 +1,8 @@
+services:
+  build:
+    build:
+      context: .
+    container_name: keyball-build-container
+    # このサンドボックスでは bind mount が不安定なため、
+    # Dockerfile の COPY でイメージに取り込んだファイルを使う。
+    command: bash /usr/src/app/build.sh

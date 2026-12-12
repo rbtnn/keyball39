@@ -1,0 +1,26 @@
+# ビルド成果物
+*.hex
+*.elf
+*.map
+*.bin
+*.uf2
+
+# ビルド作業ディレクトリ
+tmp/
+.build/
+
+# QMK / keyball の clone (Docker 内で取得するので不要)
+__qmk__/
+keyball/
+
+# チートシート生成物 (doc/*.py から再生成可能)
+doc/*.pdf
+doc/*.png
+
+# Python
+__pycache__/
+*.py[cod]
+
+# OS / エディタ
+.DS_Store
+*.swp
