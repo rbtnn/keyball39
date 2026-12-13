@@ -296,44 +296,90 @@ void oledkit_render_info_user(void) {
 
     char buf[22];
 
-    // ---- 1 行目: ビルド日時 (yyyy/mm/dd hh:mm) を行いっぱいに ----
-    //   ビルド時に空白は '_' に置換して渡されるため、ここで空白に戻す。
+    // レイアウト (21 文字 x 4 行):
+    //   ラベルは先頭 2 スペースの後に置き、値を 7 桁目に揃える。
+    //
+    //     "  Date 2026/12/12"
+    //     "  Time 14:29"
+    //     "  Key  R3 C0 K1D"
+    //     "  Lay  2   Mode JIS"
+
+    // ---- 1 行目: 日付 ----
+    //   BUILD_VER は "yyyy/mm/dd_hh:mm" 形式 (空白は '_' に置換済み)
     {
         uint8_t n = 0;
+        buf[n++] = ' '; buf[n++] = ' ';                 // 左余白
+        const char *lab = "Date";
+        for (uint8_t i = 0; lab[i]; i++) buf[n++] = lab[i];
+        buf[n++] = ' ';                                  // 区切り
+
+        // 日付部分のみ (yyyy/mm/dd = 10 文字)
         const char *v = BUILD_VER;
-        for (uint8_t i = 0; v[i] && n < 21; i++) {
+        for (uint8_t i = 0; v[i] && v[i] != '_' && n < 21; i++) {
             buf[n++] = (v[i] == '_') ? ' ' : v[i];
         }
         buf[n] = '\0';
         oled_line(0, buf);
     }
 
-    // ---- 2 行目: R3 C0  K1D ----
+    // ---- 2 行目: 時刻 ----
     {
         uint8_t n = 0;
-        buf[n++] = 'R'; buf[n++] = hex1(keyball.last_pos.row);
-        buf[n++] = ' ';                                   // 区切り
-        buf[n++] = 'C'; buf[n++] = hex1(keyball.last_pos.col);
-        buf[n++] = ' '; buf[n++] = ' ';                    // 区切り
-        buf[n++] = 'K'; buf[n++] = hex1(keyball.last_kc >> 4);
-        buf[n++] = hex1(keyball.last_kc);
-        buf[n]   = '\0';
+        buf[n++] = ' '; buf[n++] = ' ';
+        const char *lab = "Time";
+        for (uint8_t i = 0; lab[i]; i++) buf[n++] = lab[i];
+        buf[n++] = ' ';
+
+        // '_' 以降の時刻部分 (hh:mm = 5 文字)
+        const char *v = BUILD_VER;
+        while (*v && *v != '_') v++;
+        if (*v == '_') v++;
+        for (uint8_t i = 0; v[i] && n < 21; i++) {
+            buf[n++] = (v[i] == '_') ? ' ' : v[i];
+        }
+        buf[n] = '\0';
         oled_line(1, buf);
     }
 
-    // ---- 3 行目: Layer 2 ----
+    // ---- 3 行目: 行列・キーコード ----
+    //   "  Key  R3 C0 K1D"
+    //   Key は 3 文字なので 2 スペースで値を 7 桁目に合わせる
     {
         uint8_t n = 0;
-        const char *lab = "Layer ";
+        buf[n++] = ' '; buf[n++] = ' ';
+        const char *lab = "Key";
         for (uint8_t i = 0; lab[i]; i++) buf[n++] = lab[i];
-        buf[n++] = (char)('0' + get_highest_layer(layer_state));
+        buf[n++] = ' '; buf[n++] = ' ';
+
+        buf[n++] = 'R'; buf[n++] = hex1(keyball.last_pos.row);
+        buf[n++] = ' ';
+        buf[n++] = 'C'; buf[n++] = hex1(keyball.last_pos.col);
+        buf[n++] = ' ';
+        buf[n++] = 'K'; buf[n++] = hex1(keyball.last_kc >> 4);
+        buf[n++] = hex1(keyball.last_kc);
         buf[n]   = '\0';
         oled_line(2, buf);
     }
 
-    // ---- 4 行目: JIS / US ----
+    // ---- 4 行目: レイヤー + モード ----
+    //   "  Lay  2   Mode JIS"
     {
-        oled_line(3, jis_mode ? "JIS" : "US");
+        uint8_t n = 0;
+        buf[n++] = ' '; buf[n++] = ' ';
+        const char *lab = "Lay";
+        for (uint8_t i = 0; lab[i]; i++) buf[n++] = lab[i];
+        buf[n++] = ' '; buf[n++] = ' ';
+
+        buf[n++] = (char)('0' + get_highest_layer(layer_state));
+        buf[n++] = ' '; buf[n++] = ' '; buf[n++] = ' ';   // 区切り
+
+        const char *mlab = "Mode";
+        for (uint8_t i = 0; mlab[i]; i++) buf[n++] = mlab[i];
+        buf[n++] = ' ';
+        const char *m = jis_mode ? "JIS" : "US ";
+        buf[n++] = m[0]; buf[n++] = m[1]; buf[n++] = m[2];
+        buf[n]   = '\0';
+        oled_line(3, buf);
     }
 }
 #endif
