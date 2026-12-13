@@ -130,17 +130,27 @@ static const us_to_jis_t us_to_jis_table[] = {
 //
 // これにより、US 配列の keymap どおりの文字が JIS 配列 OS でも出る。
 
-static bool jis_shift_held = false;   // JIS モードで物理 Shift が押されているか
+// JIS モードで物理 Shift が押されているか (左右別に管理)
+static bool jis_shift_left  = false;
+static bool jis_shift_right = false;
 
-// 指定キーコードを、指定モディファイア状態で送る
-static void jis_send(uint16_t kc, bool with_shift, bool pressed) {
-    uint16_t code = with_shift ? (uint16_t)((kc & 0xFF) | QK_LSFT) : kc;
-    if (pressed) {
-        register_code16(code);
-    } else {
-        unregister_code16(code);
-    }
-}
+#define jis_shift_held() (jis_shift_left || jis_shift_right)
+
+// ---------------------------------------------------------------------
+// 押した瞬間に OS へ送ったキーコードを記録する。
+// 離した瞬間は「記録した値」を使って必ず同じキーを離す。
+// これがないと、Shift を先に離した場合などに
+// 「押したキーと離すキーが食い違い」、キーが押しっぱなしになる
+// (OS 側でリピートされ "::::::" が延々と入力される)。
+// ---------------------------------------------------------------------
+typedef struct {
+    bool     valid;
+    uint16_t keycode;
+    bool     shift;
+    uint8_t  mods;
+} jis_pending_t;
+
+static jis_pending_t jis_pending[MATRIX_ROWS][MATRIX_COLS];
 
 // 指定キーコードを、Shift の有無 + 追加モディファイア (mods) 付きで送る。
 //   mods は MOD_BIT(KC_LCTL) 等のビットマスク (Shift は含めない)
@@ -157,27 +167,29 @@ static void jis_send_mod(uint16_t kc, bool with_shift, uint8_t mods, bool presse
 // トグル: 一番右下のキー（KC_JSTOG）で JIS モード <-> US モード 切替
 bool process_record_user(uint16_t keycode, keyrecord_t *record) {
     bool pressed = record->event.pressed;
+    uint8_t row = record->event.key.row;
+    uint8_t col = record->event.key.col;
 
     // --- トグル ---
     if (keycode == KC_JSTOG) {
         if (pressed) {
-            jis_mode = !jis_mode;
-            jis_shift_held = false;
+            jis_mode       = !jis_mode;
+            jis_shift_left = false;
+            jis_shift_right = false;
         }
         return false;
     }
 
     if (!jis_mode) return true;   // US モードは素通し
 
-    // --- JIS モード: 物理 Shift を横取りする ---
-    // 左右どちらの Shift でも 1 つの状態として扱う
+    // --- JIS モード: 物理 Shift を横取りする (左右別に追跡) ---
     if (keycode == KC_LSFT || keycode == KC_RSFT) {
-        if (pressed && jis_shift_held) {
-            // すでに押されている (反対側の Shift) -> 何もしない
-            return false;
+        if (keycode == KC_LSFT) {
+            jis_shift_left = pressed;
+        } else {
+            jis_shift_right = pressed;
         }
-        jis_shift_held = pressed;
-        // OS には「本当に Shift が必要なとき」だけ後で送るので、ここでは送らない
+        // OS には送らない。必要なときだけ記号キー側で合成する。
         return false;
     }
 
@@ -189,55 +201,68 @@ bool process_record_user(uint16_t keycode, keyrecord_t *record) {
     //   (c) その他 (レイヤー等) : MO(1), LT(), KC_TRNS, ...  -> 触らない
     //
     // (a)(b) は「ベースキー」を取り出して変換し、モディファイアを付け直す。
-    uint16_t base   = keycode;
-    uint8_t  mods   = 0;         // keycode に含まれるモディファイア
-    bool     synth_s = false;    // Shift を合成すべきか (S() や物理 Shift)
+    uint16_t base    = keycode;
+    uint8_t  mods    = 0;
+    bool     synth_s = false;
 
     if (IS_QK_MODS(keycode)) {
         mods = QK_MODS_GET_MODS(keycode);
         base = QK_MODS_GET_BASIC_KEYCODE(keycode);
-        // S() は Shift を含むので「Shift 押下相当」として扱う
         if (mods & MOD_BIT(KC_LSFT)) synth_s = true;
     }
 
     // 変換対象は素の文字/記号キーだけ。それ以外は QMK に任せる。
     if (base < KC_A) return true;
 
-    // S() 形式 / 物理 Shift は「Shift 押下相当」として変換する
-    bool saved = jis_shift_held;
-    if (synth_s) jis_shift_held = true;
+    // ---------------------------------------------------------------
+    // リリース: 押したときに記録したキーコードをそのまま離す
+    // ---------------------------------------------------------------
+    if (!pressed) {
+        jis_pending_t *p = &jis_pending[row][col];
+        if (p->valid) {
+            // 記録済みなら、必ず「押したときと同じキー」を離す
+            jis_send_mod(p->keycode, p->shift, p->mods, false);
+            p->valid = false;
+            return false;
+        }
+        // 記録がない (JIS モード切替前に押した等) 場合は通常処理
+        return true;
+    }
 
-    // 変換後のキーコードを得る
+    // ---------------------------------------------------------------
+    // プレス: 変換先を決めて送り、その内容を記録する
+    // ---------------------------------------------------------------
+    bool shift_now = synth_s || jis_shift_held();
+
     uint16_t dst       = 0;
     bool     dst_shift = false;
     bool     found     = false;
     for (uint8_t i = 0; i < sizeof(us_to_jis_table) / sizeof(us_to_jis_table[0]); i++) {
         const us_to_jis_t *e = &us_to_jis_table[i];
         if (e->base != base) continue;
-        dst       = jis_shift_held ? e->shifted : e->normal;
-        dst_shift = jis_shift_held ? e->shifted_sh : e->normal_sh;
+        dst       = shift_now ? e->shifted : e->normal;
+        dst_shift = shift_now ? e->shifted_sh : e->normal_sh;
         found     = true;
         break;
     }
-    jis_shift_held = saved;
+
+    uint8_t keep = mods & (MOD_BIT(KC_LCTL) | MOD_BIT(KC_RCTL) |
+                           MOD_BIT(KC_LALT) | MOD_BIT(KC_RALT) |
+                           MOD_BIT(KC_LGUI) | MOD_BIT(KC_RGUI));
 
     if (found) {
-        // 変換先を、元のモディファイア (Ctrl/Alt/GUI) を保ったまま送る。
-        // Shift はテーブル指定 (dst_shift) を優先する。
-        uint8_t keep = mods & (MOD_BIT(KC_LCTL) | MOD_BIT(KC_RCTL) |
-                               MOD_BIT(KC_LALT) | MOD_BIT(KC_RALT) |
-                               MOD_BIT(KC_LGUI) | MOD_BIT(KC_RGUI));
-        jis_send_mod(dst, dst_shift, keep, pressed);
+        jis_send_mod(dst, dst_shift, keep, true);
+        jis_pending[row][col] = (jis_pending_t){true, dst, dst_shift, keep};
         return false;
     }
 
     // 変換対象外。
-    // 物理 Shift を押しながらの「普通の文字キー」だけは
-    // Shift を合成して送る (英字の大文字など)。
-    if (jis_shift_held && !IS_QK_MODS(keycode)) {
+    // 物理 Shift を押しながらの「普通の文字キー」だけは Shift を合成する。
+    if (jis_shift_held() && !IS_QK_MODS(keycode)) {
         bool is_plain = (keycode >= KC_A && keycode <= KC_RGUI);
         if (is_plain) {
-            jis_send(base, true, pressed);
+            jis_send_mod(base, true, 0, true);
+            jis_pending[row][col] = (jis_pending_t){true, base, true, 0};
             return false;
         }
     }
